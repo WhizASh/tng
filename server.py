@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""FastAPI web server for searching, streaming, scraping, and downloading videos."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from download_videos import (
+    assign_target_paths,
+    download_one,
+    extract_video_id,
+    get_session as get_download_session,
+    parse_duration_seconds,
+    random_tasks,
+    random_thumb_urls,
+    search_tasks,
+)
+from scrape_videos import (
+    DEFAULT_URL,
+    collect_listings,
+    extract_video_streams,
+    fetch_with_retries,
+    get_session as get_scrape_session,
+    pick_primary_stream,
+    scrape_video_entry,
+)
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+VIDEOS_FILE = Path(os.environ.get("VIDEOS_FILE", str(BASE_DIR / "videos.json")))
+DOWNLOADS_DIR = Path(os.environ.get("DOWNLOADS_DIR", str(BASE_DIR / "downloads")))
+DOWNLOAD_WORKERS = max(1, int(os.environ.get("DOWNLOAD_WORKERS", "2")))
+DOWNLOAD_CONNECTIONS = max(1, int(os.environ.get("DOWNLOAD_CONNECTIONS", "4")))
+APP_USERNAME = os.environ.get("APP_USERNAME", "").strip()
+APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
+
+security = HTTPBasic(auto_error=False)
+
+
+def require_auth(
+    credentials: HTTPBasicCredentials | None = Depends(security),
+) -> None:
+    """Enforce HTTP Basic Auth when APP_USERNAME and APP_PASSWORD are set."""
+    if not (APP_USERNAME and APP_PASSWORD):
+        return
+    if credentials is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+    valid_user = secrets.compare_digest(credentials.username, APP_USERNAME)
+    valid_pass = secrets.compare_digest(credentials.password, APP_PASSWORD)
+    if not (valid_user and valid_pass):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+
+
+class CatalogStore:
+    """Thread-safe cache over videos.json with target download path mapping."""
+
+    def __init__(self, videos_path: Path, downloads_dir: Path) -> None:
+        self._videos_path = videos_path
+        self._downloads_dir = downloads_dir
+        self._lock = threading.Lock()
+        self._mtime: float | None = None
+        self._tasks: list[tuple[dict[str, Any], Path]] = []
+        self._by_page_url: dict[str, tuple[dict[str, Any], Path]] = {}
+
+    def get_tasks(self) -> list[tuple[dict[str, Any], Path]]:
+        with self._lock:
+            self._reload_if_needed()
+            return list(self._tasks)
+
+    def get_by_page_url(self, page_url: str) -> tuple[dict[str, Any], Path] | None:
+        with self._lock:
+            self._reload_if_needed()
+            return self._by_page_url.get(page_url)
+
+    def _reload_if_needed(self) -> None:
+        if not self._videos_path.exists():
+            self._tasks = []
+            self._by_page_url = {}
+            self._mtime = None
+            return
+
+        mtime = self._videos_path.stat().st_mtime
+        if self._mtime == mtime and self._tasks:
+            return
+
+        raw = json.loads(self._videos_path.read_text(encoding="utf-8"))
+        valid = [entry for entry in raw if isinstance(entry, dict) and entry.get("url")]
+        tasks = assign_target_paths(valid, self._downloads_dir)
+        self._tasks = tasks
+        self._by_page_url = {
+            entry["page_url"]: (entry, dest)
+            for entry, dest in tasks
+            if entry.get("page_url")
+        }
+        self._mtime = mtime
+
+
+class DownloadManager:
+    """Manages background video downloads and live byte-level progress."""
+
+    def __init__(self, max_workers: int, connections: int) -> None:
+        self._executor = ThreadPoolExecutor(max_workers=max_workers)
+        self._connections = connections
+        self._lock = threading.Lock()
+        self._jobs: dict[str, dict[str, Any]] = {}
+
+    def enqueue(self, entry: dict[str, Any], dest: Path) -> dict[str, Any]:
+        page_url = entry.get("page_url") or dest.name
+        with self._lock:
+            existing = self._jobs.get(page_url)
+            if existing and existing["status"] in {"queued", "downloading"}:
+                return dict(existing)
+
+            job: dict[str, Any] = {
+                "page_url": page_url,
+                "name": entry.get("name", dest.stem),
+                "duration": entry.get("duration", ""),
+                "filename": dest.name,
+                "status": "queued",
+                "bytes_done": 0,
+                "total_bytes": None,
+                "message": "Queued",
+                "updated_at": time.time(),
+            }
+            self._jobs[page_url] = job
+
+        self._executor.submit(self._run_job, page_url, entry, dest)
+        return dict(job)
+
+    def _run_job(self, page_url: str, entry: dict[str, Any], dest: Path) -> None:
+        with self._lock:
+            job = self._jobs[page_url]
+            job["status"] = "downloading"
+            job["message"] = "Starting..."
+            job["updated_at"] = time.time()
+
+        def on_progress(delta: int, total: int | None) -> None:
+            with self._lock:
+                current = self._jobs[page_url]
+                if delta > 0:
+                    current["bytes_done"] += delta
+                if total is not None:
+                    current["total_bytes"] = total
+                current["updated_at"] = time.time()
+
+        try:
+            outcome, final_dest, note = download_one(
+                entry=entry,
+                dest=dest,
+                retries=3,
+                connections=self._connections,
+                on_progress=on_progress,
+            )
+            with self._lock:
+                current = self._jobs[page_url]
+                current["status"] = "done" if outcome in {"downloaded", "skipped"} else "failed"
+                current["message"] = note
+                current["filename"] = final_dest.name
+                if final_dest.exists():
+                    size = final_dest.stat().st_size
+                    current["bytes_done"] = size
+                    current["total_bytes"] = size
+                current["updated_at"] = time.time()
+        except Exception as exc:
+            with self._lock:
+                current = self._jobs[page_url]
+                current["status"] = "failed"
+                current["message"] = str(exc)
+                current["updated_at"] = time.time()
+
+    def list_jobs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            jobs = [dict(job) for job in self._jobs.values()]
+        jobs.sort(key=lambda item: item["updated_at"], reverse=True)
+        return jobs
+
+
+class ScrapeManager:
+    """Runs catalog scraping in a background thread and updates videos.json."""
+
+    def __init__(self, videos_path: Path) -> None:
+        self._videos_path = videos_path
+        self._lock = threading.Lock()
+        self._state: dict[str, Any] = {
+            "running": False,
+            "phase": "idle",
+            "collected": 0,
+            "scraped": 0,
+            "total": 0,
+            "error": None,
+            "updated_at": None,
+        }
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._state)
+
+    def start(self, url: str, max_pages: int | None) -> dict[str, Any]:
+        with self._lock:
+            if self._state["running"]:
+                return dict(self._state)
+            self._state = {
+                "running": True,
+                "phase": "listings",
+                "collected": 0,
+                "scraped": 0,
+                "total": 0,
+                "error": None,
+                "updated_at": time.time(),
+            }
+
+        thread = threading.Thread(
+            target=self._run, args=(url or DEFAULT_URL, max_pages), daemon=True
+        )
+        thread.start()
+        return self.status()
+
+    def _run(self, url: str, max_pages: int | None) -> None:
+        try:
+            session = get_scrape_session()
+            listings = collect_listings(session, url, max_pages=max_pages, delay=0.0)
+            with self._lock:
+                self._state["phase"] = "streams"
+                self._state["collected"] = len(listings)
+                self._state["total"] = len(listings)
+                self._state["updated_at"] = time.time()
+
+            results: list[dict[str, Any]] = []
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futures = [pool.submit(scrape_video_entry, item, 0.0) for item in listings]
+                for fut in as_completed(futures):
+                    results.append(fut.result())
+                    with self._lock:
+                        self._state["scraped"] += 1
+                        self._state["updated_at"] = time.time()
+
+            order = {item["page_url"]: idx for idx, item in enumerate(listings)}
+            results.sort(key=lambda item: order.get(item["page_url"], 10**9))
+
+            self._videos_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self._videos_path.with_suffix(".json.tmp")
+            tmp_path.write_text(
+                json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            tmp_path.replace(self._videos_path)
+
+            with self._lock:
+                self._state["running"] = False
+                self._state["phase"] = "done"
+                self._state["updated_at"] = time.time()
+        except Exception as exc:
+            with self._lock:
+                self._state["running"] = False
+                self._state["phase"] = "error"
+                self._state["error"] = str(exc)
+                self._state["updated_at"] = time.time()
+
+
+catalog = CatalogStore(VIDEOS_FILE, DOWNLOADS_DIR)
+downloads = DownloadManager(max_workers=DOWNLOAD_WORKERS, connections=DOWNLOAD_CONNECTIONS)
+scraper = ScrapeManager(VIDEOS_FILE)
+
+app = FastAPI(title="TNG Video Server", dependencies=[Depends(require_auth)])
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+class DownloadRequest(BaseModel):
+    page_url: str
+
+
+class ScrapeRequest(BaseModel):
+    url: str = DEFAULT_URL
+    max_pages: int | None = None
+
+
+def _safe_media_path(filename: str) -> Path:
+    DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    root = DOWNLOADS_DIR.resolve()
+    candidate = (root / filename).resolve()
+    if candidate.parent != root or not candidate.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return candidate
+
+
+def _serialize_match(entry: dict[str, Any], dest: Path, score: float, thumb_count: int) -> dict[str, Any]:
+    page_url = entry.get("page_url", "")
+    duration = entry.get("duration", "")
+    is_downloaded = dest.exists() and dest.stat().st_size > 0
+    return {
+        "id": extract_video_id(page_url) or dest.stem,
+        "name": entry.get("name", ""),
+        "duration": duration,
+        "duration_seconds": parse_duration_seconds(duration),
+        "url": entry.get("url", ""),
+        "page_url": page_url,
+        "filename": dest.name,
+        "downloaded": is_downloaded,
+        "media_url": f"/media/{dest.name}" if is_downloaded else None,
+        "thumbs": random_thumb_urls(page_url, thumb_count),
+        "score": round(score, 3),
+    }
+
+
+@app.get("/", response_class=HTMLResponse)
+def index() -> HTMLResponse:
+    index_file = STATIC_DIR / "index.html"
+    if not index_file.exists():
+        raise HTTPException(status_code=404, detail="Frontend not found")
+    return HTMLResponse(
+        index_file.read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "catalog_count": len(catalog.get_tasks()),
+        "downloads_dir": str(DOWNLOADS_DIR),
+    }
+
+
+@app.get("/api/catalog")
+def get_catalog(
+    q: str = Query(default="", description="Search query"),
+    mode: str = Query(default="search", pattern="^(search|random)$"),
+    min_minutes: float = Query(default=0.0, ge=0.0),
+    limit: int = Query(default=15, ge=1, le=50),
+    thumbs: int = Query(default=5, ge=0, le=10),
+) -> dict[str, Any]:
+    tasks = catalog.get_tasks()
+    min_seconds = int(min_minutes * 60)
+    filtered = [
+        (entry, dest)
+        for entry, dest in tasks
+        if parse_duration_seconds(entry.get("duration", "")) >= min_seconds
+    ]
+
+    if mode == "random" or not q.strip():
+        matches = random_tasks(filtered, limit)
+    else:
+        matches = search_tasks(filtered, q.strip(), limit)
+
+    return {
+        "total_catalog": len(tasks),
+        "filtered_count": len(filtered),
+        "items": [
+            _serialize_match(entry, dest, score, thumbs)
+            for entry, dest, score in matches
+        ],
+    }
+
+
+@app.get("/api/stream-url")
+def refresh_stream_url(page_url: str = Query(..., min_length=1)) -> dict[str, Any]:
+    match = catalog.get_by_page_url(page_url)
+    fallback_url = match[0].get("url") if match else None
+    try:
+        session = get_download_session()
+        page_html = fetch_with_retries(session, page_url)
+        streams = extract_video_streams(page_html, page_url)
+        primary = pick_primary_stream(streams)
+        if primary:
+            return {"url": primary, "streams": streams, "refreshed": True}
+    except Exception:
+        pass
+    if fallback_url:
+        return {"url": fallback_url, "streams": [], "refreshed": False}
+    raise HTTPException(status_code=502, detail="Could not resolve video stream URL")
+
+
+@app.post("/api/downloads")
+def start_download(payload: DownloadRequest) -> dict[str, Any]:
+    match = catalog.get_by_page_url(payload.page_url)
+    if not match:
+        raise HTTPException(status_code=404, detail="Video not found in catalog")
+    entry, dest = match
+    job = downloads.enqueue(entry, dest)
+    return {"job": job}
+
+
+@app.get("/api/downloads")
+def list_downloads() -> dict[str, Any]:
+    DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    files: list[dict[str, Any]] = []
+    for path in DOWNLOADS_DIR.iterdir():
+        if not path.is_file() or path.name.endswith((".part", ".seg.json")):
+            continue
+        stat = path.stat()
+        files.append(
+            {
+                "filename": path.name,
+                "size_bytes": stat.st_size,
+                "modified_at": stat.st_mtime,
+                "media_url": f"/media/{path.name}",
+                "download_url": f"/media/{path.name}?download=1",
+            }
+        )
+    files.sort(key=lambda item: item["modified_at"], reverse=True)
+    return {"jobs": downloads.list_jobs(), "files": files}
+
+
+@app.delete("/api/library/{filename}")
+def delete_library_file(filename: str) -> dict[str, Any]:
+    target = _safe_media_path(filename)
+    target.unlink()
+    return {"deleted": filename}
+
+
+@app.get("/media/{filename}")
+def serve_media(
+    filename: str,
+    download: bool = Query(default=False),
+) -> FileResponse:
+    target = _safe_media_path(filename)
+    headers: dict[str, str] = {}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{target.name}"'
+    return FileResponse(path=target, media_type="video/mp4", headers=headers)
+
+
+@app.get("/api/scrape")
+def get_scrape_status() -> dict[str, Any]:
+    return scraper.status()
+
+
+@app.post("/api/scrape")
+def trigger_scrape(payload: ScrapeRequest) -> dict[str, Any]:
+    return scraper.start(url=payload.url, max_pages=payload.max_pages)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    host = os.environ.get("APP_HOST", "0.0.0.0")
+    port = int(os.environ.get("APP_PORT", "8000"))
+    uvicorn.run("server:app", host=host, port=port, reload=False)

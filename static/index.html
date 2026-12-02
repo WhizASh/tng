@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>TNG Media</title>
+  <link rel="stylesheet" href="/static/styles.css?v=4">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-row">
+        <h1 class="brand">TNG Media</h1>
+        <span id="catalogBadge" class="pill">Loading…</span>
+        <button id="openScrapeBtn" type="button" class="btn btn-ghost btn-sm">Refresh Catalog</button>
+      </div>
+
+      <nav class="tabs" aria-label="Primary sections">
+        <button type="button" class="tab is-active" data-tab="discover">Discover</button>
+        <button type="button" class="tab" data-tab="downloads">
+          Downloads <span id="activeJobsBadge" class="count-badge" hidden>0</span>
+        </button>
+        <button type="button" class="tab" data-tab="library">
+          Library <span id="libraryCountBadge" class="count-badge">0</span>
+        </button>
+      </nav>
+
+      <form id="searchForm" class="search-bar">
+        <input
+          id="searchInput"
+          type="search"
+          placeholder="Search titles…"
+          autocomplete="off"
+          aria-label="Search video titles"
+        >
+        <select id="minMinutesSelect" aria-label="Minimum duration">
+          <option value="0">Any length</option>
+          <option value="10">10m+</option>
+          <option value="20" selected>20m+</option>
+          <option value="30">30m+</option>
+          <option value="45">45m+</option>
+        </select>
+        <select id="topSelect" aria-label="Number of results">
+          <option value="5">5 results</option>
+          <option value="10">10 results</option>
+          <option value="15" selected>15 results</option>
+          <option value="25">25 results</option>
+          <option value="50">50 results</option>
+        </select>
+        <select id="imagesSelect" aria-label="Preview images per result">
+          <option value="0">0 images</option>
+          <option value="3">3 images</option>
+          <option value="5" selected>5 images</option>
+          <option value="8">8 images</option>
+          <option value="10">10 images</option>
+        </select>
+        <button type="submit" class="btn btn-primary">Search</button>
+        <button id="randomBtn" type="button" class="btn btn-secondary">Random</button>
+      </form>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="panel-discover" class="panel">
+      <p id="discoverStatus" class="status-line"></p>
+      <div id="discoverList" class="card-list"></div>
+    </section>
+
+    <section id="panel-downloads" class="panel" hidden>
+      <div class="section-head">
+        <h2>Active &amp; Recent Downloads</h2>
+        <button id="refreshDownloadsBtn" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+      </div>
+      <div id="jobsList" class="stack-list"></div>
+    </section>
+
+    <section id="panel-library" class="panel" hidden>
+      <div class="section-head">
+        <h2>Saved on VPS</h2>
+        <button id="refreshLibraryBtn" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+      </div>
+      <div id="libraryList" class="stack-list"></div>
+    </section>
+  </main>
+
+  <dialog id="playerDialog" closedby="any" aria-labelledby="playerTitle">
+    <div class="dialog-head">
+      <h1 id="playerTitle" class="dialog-title">Video Player</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-ghost btn-sm" autofocus>Close</button>
+      </form>
+    </div>
+    <div class="player-wrap">
+      <video id="videoPlayer" controls playsinline preload="metadata"></video>
+    </div>
+    <p id="playerMeta" class="dialog-meta"></p>
+  </dialog>
+
+  <dialog id="imageDialog" class="lightbox-dialog" closedby="any" aria-labelledby="imageDialogTitle">
+    <div class="dialog-head">
+      <h1 id="imageDialogTitle" class="dialog-title">Preview</h1>
+      <span id="imageDialogCounter" class="pill">1 / 1</span>
+      <form method="dialog">
+        <button type="submit" class="btn btn-ghost btn-sm" autofocus>Close</button>
+      </form>
+    </div>
+    <div id="lightboxStage" class="lightbox-stage">
+      <button id="prevImageBtn" type="button" class="btn btn-secondary lightbox-nav lightbox-prev" aria-label="Previous image">&#8592;</button>
+      <img id="lightboxImage" class="lightbox-img" referrerpolicy="no-referrer" alt="Enlarged video preview">
+      <button id="nextImageBtn" type="button" class="btn btn-secondary lightbox-nav lightbox-next" aria-label="Next image">&#8594;</button>
+    </div>
+    <div id="lightboxThumbs" class="lightbox-thumbs"></div>
+  </dialog>
+
+  <dialog id="confirmDialog" closedby="any" aria-labelledby="confirmTitle">
+    <h1 id="confirmTitle" class="dialog-title">Delete file?</h1>
+    <p id="confirmBody" class="dialog-meta"></p>
+    <form method="dialog" class="dialog-actions">
+      <button type="submit" value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
+      <button type="submit" value="delete" class="btn btn-danger">Delete</button>
+    </form>
+  </dialog>
+
+  <dialog id="scrapeDialog" closedby="any" aria-labelledby="scrapeTitle">
+    <div class="dialog-head">
+      <h1 id="scrapeTitle" class="dialog-title">Refresh Catalog</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-ghost btn-sm">Close</button>
+      </form>
+    </div>
+    <form id="scrapeForm" class="scrape-form">
+      <label class="field">
+        <span>Listing URL</span>
+        <input id="scrapeUrlInput" type="url" placeholder="https://fullvideosporn.com/en/videos.php?p=1&q=Tonights+Girlfriend">
+      </label>
+      <label class="field">
+        <span>Max pages (optional)</span>
+        <input id="scrapePagesInput" type="number" min="1" placeholder="All pages">
+      </label>
+      <p id="scrapeStatusText" class="dialog-meta">Idle</p>
+      <div class="dialog-actions">
+        <button id="startScrapeBtn" type="submit" class="btn btn-primary" autofocus>Start Scrape</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/app.js?v=4" defer></script>
+</body>
+</html>

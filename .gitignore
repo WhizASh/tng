@@ -6,7 +6,9 @@ downloads/
 # Generated preview
 preview.html
 
-# Python bytecode
+# Python bytecode & venv
 __pycache__/
 *.py[cod]
 *$py.class
+.venv/
+venv/
