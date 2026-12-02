@@ -322,6 +322,7 @@ def _download_segmented(
     connections: int,
     retries: int,
     on_progress: Callable[[int, int | None], None] | None,
+    stop_event: threading.Event | None = None,
 ) -> tuple[str, Path, str]:
     """Download a file using parallel HTTP `Range` connections with `.part` resume."""
     segments = _build_or_load_segments(state_path, part_path, total_size, connections)
@@ -337,6 +338,8 @@ def _download_segmented(
         last_err: Exception | None = None
 
         for attempt in range(retries):
+            if stop_event is not None and stop_event.is_set():
+                return
             with lock:
                 pos = start + seg[2]
                 cur_url = state["url"]
@@ -364,6 +367,8 @@ def _download_segmented(
                     with part_path.open("r+b") as fh:
                         fh.seek(pos)
                         for chunk in resp.iter_content(chunk_size=1024 * 64):
+                            if stop_event is not None and stop_event.is_set():
+                                break
                             if not chunk:
                                 continue
                             remaining = end - pos + 1
@@ -386,23 +391,32 @@ def _download_segmented(
                                 break
 
                 with lock:
+                    _save_segment_state(state_path, total_size, segments)
+                    state["unsaved_bytes"] = 0
+                    if stop_event is not None and stop_event.is_set():
+                        return
                     if seg[2] < (end - start + 1):
                         raise IOError(
                             f"Short segment {seg_idx}: {seg[2]}/{end - start + 1} bytes"
                         )
-                    _save_segment_state(state_path, total_size, segments)
-                    state["unsaved_bytes"] = 0
                 return
             except Exception as exc:
                 last_err = exc
+                if stop_event is not None and stop_event.is_set():
+                    return
                 if attempt + 1 < retries:
-                    time.sleep(1.5 * (attempt + 1))
+                    wait_s = 1.5 * (attempt + 1)
+                    if stop_event is not None:
+                        if stop_event.wait(wait_s):
+                            return
+                    else:
+                        time.sleep(wait_s)
 
         raise IOError(f"Segment {seg_idx} failed: {last_err}")
 
     pending = [idx for idx, (s, e, w) in enumerate(segments) if w < (e - s + 1)]
     try:
-        if pending:
+        if pending and not (stop_event is not None and stop_event.is_set()):
             with ThreadPoolExecutor(max_workers=max(1, connections)) as pool:
                 futures = [pool.submit(fetch_segment, idx) for idx in pending]
                 for future in as_completed(futures):
@@ -410,7 +424,16 @@ def _download_segmented(
     except Exception as exc:
         with lock:
             _save_segment_state(state_path, total_size, segments)
+            paused_done = sum(seg[2] for seg in segments)
+        if stop_event is not None and stop_event.is_set():
+            return ("paused", dest, f"Paused at {paused_done / (1024 * 1024):.1f} MB")
         return ("failed", dest, str(exc))
+
+    if stop_event is not None and stop_event.is_set():
+        with lock:
+            _save_segment_state(state_path, total_size, segments)
+            paused_done = sum(seg[2] for seg in segments)
+        return ("paused", dest, f"Paused at {paused_done / (1024 * 1024):.1f} MB")
 
     written = sum(seg[2] for seg in segments)
     if written != total_size:
@@ -429,10 +452,13 @@ def download_one(
     retries: int = 3,
     connections: int = 4,
     on_progress: Callable[[int, int | None], None] | None = None,
+    stop_event: threading.Event | None = None,
 ) -> tuple[str, Path, str]:
     """Download a single video using parallel byte-ranges when supported, with `.part` resume."""
     if dest.exists() and dest.stat().st_size > 0:
         return ("skipped", dest, "already exists")
+    if stop_event is not None and stop_event.is_set():
+        return ("paused", dest, "Paused")
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     part_path = dest.with_name(dest.name + ".part")
@@ -445,6 +471,8 @@ def download_one(
     if can_segment:
         try:
             cdn_url, total_size, supports_ranges = _probe_stream(session, entry, url)
+            if stop_event is not None and stop_event.is_set():
+                return ("paused", dest, "Paused")
             if supports_ranges and total_size is not None and total_size >= _MIN_SEG_CHUNK_BYTES:
                 return _download_segmented(
                     entry=entry,
@@ -456,13 +484,18 @@ def download_one(
                     connections=connections,
                     retries=retries,
                     on_progress=on_progress,
+                    stop_event=stop_event,
                 )
         except Exception:
-            pass
+            if stop_event is not None and stop_event.is_set():
+                return ("paused", dest, "Paused")
 
     last_err: Exception | None = None
 
     for attempt in range(retries):
+        if stop_event is not None and stop_event.is_set():
+            existing = part_path.stat().st_size if part_path.exists() else 0
+            return ("paused", dest, f"Paused at {existing / (1024 * 1024):.1f} MB")
         try:
             existing_bytes = part_path.stat().st_size if part_path.exists() else 0
             headers = {"Range": f"bytes={existing_bytes}-"} if existing_bytes > 0 else {}
@@ -493,11 +526,16 @@ def download_one(
 
                 with part_path.open(mode) as fh:
                     for chunk in resp.iter_content(chunk_size=1024 * 64):
+                        if stop_event is not None and stop_event.is_set():
+                            break
                         if chunk:
                             fh.write(chunk)
                             written += len(chunk)
                             if on_progress is not None:
                                 on_progress(written, expected)
+
+                if stop_event is not None and stop_event.is_set():
+                    return ("paused", dest, f"Paused at {written / (1024 * 1024):.1f} MB")
 
                 if expected is not None and written < expected:
                     raise IOError(f"Incomplete transfer ({written}/{expected} bytes)")
@@ -506,8 +544,17 @@ def download_one(
             return ("downloaded", dest, f"{written / (1024 * 1024):.1f} MB")
         except Exception as exc:
             last_err = exc
+            if stop_event is not None and stop_event.is_set():
+                existing = part_path.stat().st_size if part_path.exists() else 0
+                return ("paused", dest, f"Paused at {existing / (1024 * 1024):.1f} MB")
             if attempt + 1 < retries:
-                time.sleep(2.0 * (attempt + 1))
+                wait_s = 2.0 * (attempt + 1)
+                if stop_event is not None:
+                    if stop_event.wait(wait_s):
+                        existing = part_path.stat().st_size if part_path.exists() else 0
+                        return ("paused", dest, f"Paused at {existing / (1024 * 1024):.1f} MB")
+                else:
+                    time.sleep(wait_s)
 
     return ("failed", dest, str(last_err))
 

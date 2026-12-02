@@ -25,7 +25,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=10">
+  <link rel="stylesheet" href="/static/styles.css?v=12">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">Skip to content</a>
@@ -142,12 +142,27 @@
     <section id="panel-library" class="view-panel" hidden>
       <div class="section-head">
         <div class="section-head-copy">
-          <h2>Saved on VPS</h2>
-          <p class="section-subtitle">Local MP4 library ready for playback or device export</p>
+          <h2>Library</h2>
+          <p class="section-subtitle">Downloaded MP4 files and bookmarked videos</p>
         </div>
         <button id="refreshLibraryBtn" type="button" class="btn btn-secondary btn-sm">Refresh</button>
       </div>
-      <div id="libraryList" class="cards-grid"></div>
+      <div class="sub-tabs" role="tablist" aria-label="Library sections">
+        <button id="librarySavedSubtab" type="button" class="sub-tab is-active" role="tab" aria-selected="true" data-library-tab="saved">
+          <span>Downloaded</span>
+          <span id="librarySavedSubtabCount" class="count-pill">0</span>
+        </button>
+        <button id="libraryBookmarksSubtab" type="button" class="sub-tab" role="tab" aria-selected="false" data-library-tab="bookmarks">
+          <span>Bookmarked</span>
+          <span id="libraryBookmarksSubtabCount" class="count-pill">0</span>
+        </button>
+      </div>
+      <div id="librarySavedView">
+        <div id="libraryList" class="cards-grid"></div>
+      </div>
+      <div id="libraryBookmarksView" hidden>
+        <div id="bookmarksList" class="cards-grid"></div>
+      </div>
     </section>
   </main>
 
@@ -191,10 +206,10 @@
   <dialog id="confirmDialog" closedby="any" aria-labelledby="confirmTitle">
     <h1 id="confirmTitle" class="dialog-title">Delete file?</h1>
     <p id="confirmBody" class="dialog-meta"></p>
-    <form method="dialog" class="dialog-actions">
-      <button type="submit" value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
-      <button type="submit" value="delete" class="btn btn-danger">Delete</button>
-    </form>
+    <div class="dialog-actions">
+      <button id="confirmCancelBtn" type="button" class="btn btn-secondary" autofocus>Cancel</button>
+      <button id="confirmDeleteBtn" type="button" class="btn btn-danger">Delete</button>
+    </div>
   </dialog>
 
   <dialog id="scrapeDialog" closedby="any" aria-labelledby="scrapeTitle">
@@ -234,6 +249,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=10" defer></script>
+  <script src="/static/app.js?v=12" defer></script>
 </body>
 </html>

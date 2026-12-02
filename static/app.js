@@ -2,9 +2,13 @@
 
 const state = {
   tab: "discover",
+  librarySubtab: "saved",
   mode: "random",
   pollTimer: null,
   pendingDeleteFile: null,
+  bookmarkedUrls: new Set(),
+  librarySig: null,
+  bookmarksSig: null,
   lightbox: {
     title: "",
     images: [],
@@ -34,6 +38,13 @@ const els = {
   discoverList: document.getElementById("discoverList"),
   jobsList: document.getElementById("jobsList"),
   libraryList: document.getElementById("libraryList"),
+  bookmarksList: document.getElementById("bookmarksList"),
+  librarySavedView: document.getElementById("librarySavedView"),
+  libraryBookmarksView: document.getElementById("libraryBookmarksView"),
+  librarySavedSubtab: document.getElementById("librarySavedSubtab"),
+  libraryBookmarksSubtab: document.getElementById("libraryBookmarksSubtab"),
+  librarySavedSubtabCount: document.getElementById("librarySavedSubtabCount"),
+  libraryBookmarksSubtabCount: document.getElementById("libraryBookmarksSubtabCount"),
   refreshDownloadsBtn: document.getElementById("refreshDownloadsBtn"),
   refreshLibraryBtn: document.getElementById("refreshLibraryBtn"),
   playerDialog: document.getElementById("playerDialog"),
@@ -52,6 +63,8 @@ const els = {
   nextImageBtn: document.getElementById("nextImageBtn"),
   confirmDialog: document.getElementById("confirmDialog"),
   confirmBody: document.getElementById("confirmBody"),
+  confirmCancelBtn: document.getElementById("confirmCancelBtn"),
+  confirmDeleteBtn: document.getElementById("confirmDeleteBtn"),
   openScrapeBtn: document.getElementById("openScrapeBtn"),
   scrapeDialog: document.getElementById("scrapeDialog"),
   scrapeForm: document.getElementById("scrapeForm"),
@@ -251,6 +264,40 @@ function createThumbsGrid(thumbList, titleText) {
   return thumbs;
 }
 
+function switchLibrarySubtab(subtab) {
+  const next = subtab === "bookmarks" ? "bookmarks" : "saved";
+  state.librarySubtab = next;
+  const savedActive = next === "saved";
+  if (els.librarySavedSubtab) {
+    els.librarySavedSubtab.classList.toggle("is-active", savedActive);
+    els.librarySavedSubtab.setAttribute("aria-selected", savedActive ? "true" : "false");
+  }
+  if (els.libraryBookmarksSubtab) {
+    els.libraryBookmarksSubtab.classList.toggle("is-active", !savedActive);
+    els.libraryBookmarksSubtab.setAttribute("aria-selected", !savedActive ? "true" : "false");
+  }
+  if (els.librarySavedView) els.librarySavedView.hidden = !savedActive;
+  if (els.libraryBookmarksView) els.libraryBookmarksView.hidden = savedActive;
+}
+
+function setBookmarkBtnState(btn, bookmarked) {
+  btn.classList.toggle("is-bookmarked", bookmarked);
+  btn.setAttribute("aria-pressed", bookmarked ? "true" : "false");
+  btn.textContent = bookmarked ? "Bookmarked" : "Bookmark";
+}
+
+function syncBookmarkCountBadges(fileCount, bookmarkCount) {
+  if (els.librarySavedSubtabCount && typeof fileCount === "number") {
+    els.librarySavedSubtabCount.textContent = String(fileCount);
+  }
+  if (els.libraryBookmarksSubtabCount && typeof bookmarkCount === "number") {
+    els.libraryBookmarksSubtabCount.textContent = String(bookmarkCount);
+  }
+  const filesNum = Number(els.librarySavedSubtabCount?.textContent || 0);
+  const bmNum = Number(els.libraryBookmarksSubtabCount?.textContent || 0);
+  els.libraryCountBadge.textContent = String(filesNum + bmNum);
+}
+
 function renderCatalogCards(items) {
   els.discoverList.replaceChildren();
   if (!items.length) {
@@ -309,6 +356,14 @@ function renderCatalogCards(items) {
     actions.appendChild(dlBtn);
 
     if (item.page_url) {
+      const bmBtn = document.createElement("button");
+      bmBtn.type = "button";
+      bmBtn.className = "btn btn-secondary btn-sm";
+      bmBtn.dataset.bookmarkUrl = item.page_url;
+      setBookmarkBtnState(bmBtn, Boolean(item.bookmarked || state.bookmarkedUrls.has(item.page_url)));
+      bmBtn.addEventListener("click", () => toggleBookmark(item, bmBtn));
+      actions.appendChild(bmBtn);
+
       const pageLink = document.createElement("a");
       pageLink.className = "btn btn-ghost btn-sm";
       pageLink.href = item.page_url;
@@ -603,20 +658,100 @@ async function queueDownload(item, btn) {
   }
 }
 
+async function stopDownload(pageUrl, btn) {
+  btn.disabled = true;
+  btn.textContent = "Stopping…";
+  try {
+    await apiJson("/api/downloads/stop", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ page_url: pageUrl }),
+    });
+    await loadDownloadsAndLibrary();
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = "Stop";
+    alert(`Could not stop download: ${err.message}`);
+  }
+}
+
+async function resumeDownload(pageUrl, btn) {
+  btn.disabled = true;
+  btn.textContent = "Resuming…";
+  try {
+    await apiJson("/api/downloads/resume", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ page_url: pageUrl }),
+    });
+    await loadDownloadsAndLibrary();
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = "Resume";
+    alert(`Could not resume download: ${err.message}`);
+  }
+}
+
+async function toggleBookmark(item, btn, forceRemove = false) {
+  if (!item?.page_url) return;
+  const currentlyBookmarked = forceRemove || state.bookmarkedUrls.has(item.page_url);
+  if (btn) btn.disabled = true;
+  try {
+    const thumbCount = Number(els.imagesSelect?.value) > 0 ? Number(els.imagesSelect.value) : 5;
+    const endpoint = currentlyBookmarked
+      ? `/api/bookmarks/remove?thumbs=${thumbCount}`
+      : `/api/bookmarks?thumbs=${thumbCount}`;
+    const payload = currentlyBookmarked
+      ? { page_url: item.page_url }
+      : {
+          page_url: item.page_url,
+          name: item.name || item.page_url,
+          duration: item.duration || "",
+          url: item.url || "",
+        };
+    const data = await apiJson(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const list = data.bookmarks || [];
+    state.bookmarkedUrls = new Set(list.map((b) => b.page_url));
+    state.bookmarksSig = null;
+    syncBookmarkCountBadges(undefined, list.length);
+    renderBookmarks(list);
+    for (const discoverBtn of els.discoverList.querySelectorAll("[data-bookmark-url]")) {
+      setBookmarkBtnState(
+        discoverBtn,
+        state.bookmarkedUrls.has(discoverBtn.dataset.bookmarkUrl)
+      );
+    }
+  } catch (err) {
+    alert(`Could not update bookmark: ${err.message}`);
+  } finally {
+    if (btn && btn.isConnected) btn.disabled = false;
+  }
+}
+
 async function loadDownloadsAndLibrary() {
   try {
     const thumbCount = Number(els.imagesSelect?.value) > 0 ? Number(els.imagesSelect.value) : 5;
-    const data = await apiJson(`/api/downloads?thumbs=${thumbCount}`);
+    const [data, bmData] = await Promise.all([
+      apiJson(`/api/downloads?thumbs=${thumbCount}`),
+      apiJson(`/api/bookmarks?thumbs=${thumbCount}`),
+    ]);
     const activeCount = data.jobs.filter(
       (j) => j.status === "queued" || j.status === "downloading"
     ).length;
+    const bookmarks = bmData.bookmarks || [];
+    state.bookmarkedUrls = new Set(bookmarks.map((b) => b.page_url));
 
     els.activeJobsBadge.textContent = String(activeCount);
     els.activeJobsBadge.hidden = activeCount === 0;
-    els.libraryCountBadge.textContent = String(data.files.length);
+    syncBookmarkCountBadges(data.files.length, bookmarks.length);
 
     renderJobs(data.jobs);
     renderLibrary(data.files);
+    renderBookmarks(bookmarks);
 
     if (activeCount > 0 && !state.pollTimer) {
       state.pollTimer = setInterval(loadDownloadsAndLibrary, 1500);
@@ -654,7 +789,15 @@ function renderJobs(jobs) {
     const metaHead = document.createElement("div");
     metaHead.className = "card-meta";
     const statusBadge = document.createElement("span");
-    statusBadge.className = job.status === "done" ? "badge-ok" : "badge-dur";
+    if (job.status === "done") {
+      statusBadge.className = "badge-ok";
+    } else if (job.status === "paused") {
+      statusBadge.className = "badge-warn";
+    } else if (job.status === "failed") {
+      statusBadge.className = "badge-err";
+    } else {
+      statusBadge.className = "badge-dur";
+    }
     statusBadge.textContent = job.status.toUpperCase();
     metaHead.appendChild(statusBadge);
 
@@ -690,12 +833,42 @@ function renderJobs(jobs) {
     const totalLabel = hasTotal ? formatBytes(job.total_bytes) : "Unknown size";
     meta.textContent = `${formatBytes(job.bytes_done)} / ${totalLabel} · ${job.message}`;
 
-    card.append(metaHead, title, track, meta);
+    const actions = document.createElement("div");
+    actions.className = "card-actions";
+    if (job.status === "queued" || job.status === "downloading") {
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.className = "btn btn-secondary btn-sm";
+      const stopping = job.message === "Stopping...";
+      stopBtn.disabled = stopping;
+      stopBtn.textContent = stopping ? "Stopping…" : "Stop Download";
+      stopBtn.addEventListener("click", () => stopDownload(job.page_url, stopBtn));
+      actions.appendChild(stopBtn);
+    } else if (job.status === "paused" || job.status === "failed") {
+      const resumeBtn = document.createElement("button");
+      resumeBtn.type = "button";
+      resumeBtn.className = "btn btn-primary btn-sm";
+      resumeBtn.textContent = job.status === "paused" || job.bytes_done > 0 ? "Resume Download" : "Retry Download";
+      resumeBtn.addEventListener("click", () => resumeDownload(job.page_url, resumeBtn));
+      actions.appendChild(resumeBtn);
+    }
+
+    if (actions.childElementCount > 0) {
+      card.append(metaHead, title, track, meta, actions);
+    } else {
+      card.append(metaHead, title, track, meta);
+    }
     els.jobsList.appendChild(card);
   }
 }
 
 function renderLibrary(files) {
+  const sig = JSON.stringify(
+    files.map((f) => [f.filename, f.size_bytes, f.modified_at, (f.images || []).length])
+  );
+  if (sig === state.librarySig) return;
+  state.librarySig = sig;
+
   els.libraryList.replaceChildren();
   if (!files.length) {
     const empty = document.createElement("p");
@@ -757,6 +930,10 @@ function renderLibrary(files) {
     delBtn.addEventListener("click", () => {
       state.pendingDeleteFile = file.filename;
       els.confirmBody.textContent = `Delete "${file.filename}" from the VPS?`;
+      if (els.confirmDeleteBtn) {
+        els.confirmDeleteBtn.disabled = false;
+        els.confirmDeleteBtn.textContent = "Delete";
+      }
       els.confirmDialog.showModal();
     });
 
@@ -770,19 +947,151 @@ function renderLibrary(files) {
   }
 }
 
-els.confirmDialog.addEventListener("close", async () => {
-  const choice = els.confirmDialog.returnValue;
-  els.confirmDialog.returnValue = "";
-  const filename = state.pendingDeleteFile;
-  state.pendingDeleteFile = null;
-  if (choice !== "delete" || !filename) return;
+function renderBookmarks(bookmarks) {
+  if (!els.bookmarksList) return;
+  const sig = JSON.stringify(
+    bookmarks.map((b) => [b.page_url, b.downloaded, (b.thumbs || []).length])
+  );
+  if (sig === state.bookmarksSig) return;
+  state.bookmarksSig = sig;
 
+  els.bookmarksList.replaceChildren();
+  if (!bookmarks.length) {
+    const empty = document.createElement("p");
+    empty.className = "status-line";
+    empty.textContent = "No bookmarked videos yet. Use Bookmark on any Discover video to save it here.";
+    els.bookmarksList.appendChild(empty);
+    return;
+  }
+
+  for (const [idx, item] of bookmarks.entries()) {
+    const card = document.createElement("article");
+    card.className = "card";
+    if (idx < 8) {
+      card.classList.add("is-entering");
+      card.style.animationDelay = `${idx * 24}ms`;
+    }
+
+    const displayTitle = item.name || item.page_url;
+    const meta = document.createElement("div");
+    meta.className = "card-meta";
+    if (item.duration) {
+      const dur = document.createElement("span");
+      dur.className = "badge-dur";
+      dur.textContent = item.duration;
+      meta.appendChild(dur);
+    }
+    const bmBadge = document.createElement("span");
+    bmBadge.className = "badge-warn";
+    bmBadge.textContent = "Bookmarked";
+    meta.appendChild(bmBadge);
+
+    if (item.downloaded) {
+      const saved = document.createElement("span");
+      saved.className = "badge-ok";
+      saved.textContent = "Saved on VPS";
+      meta.appendChild(saved);
+    }
+
+    const title = document.createElement("h3");
+    title.className = "card-title";
+    title.textContent = displayTitle;
+
+    const previewLimit = Number(els.imagesSelect?.value) > 0 ? Number(els.imagesSelect.value) : 5;
+    const thumbs = createThumbsGrid((item.thumbs || []).slice(0, previewLimit), displayTitle);
+
+    const actions = document.createElement("div");
+    actions.className = "card-actions";
+
+    const watchBtn = document.createElement("button");
+    watchBtn.type = "button";
+    watchBtn.className = "btn btn-primary btn-sm";
+    watchBtn.textContent = item.downloaded ? "Play Local" : "Watch Stream";
+    watchBtn.addEventListener("click", () => openPlayer(item, watchBtn));
+    actions.appendChild(watchBtn);
+
+    const dlBtn = document.createElement("button");
+    dlBtn.type = "button";
+    dlBtn.className = "btn btn-secondary btn-sm";
+    dlBtn.textContent = item.downloaded ? "Downloaded" : "Download to VPS";
+    dlBtn.disabled = Boolean(item.downloaded);
+    dlBtn.addEventListener("click", () => queueDownload(item, dlBtn));
+    actions.appendChild(dlBtn);
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "btn btn-ghost btn-sm";
+    removeBtn.textContent = "Remove";
+    removeBtn.addEventListener("click", () => toggleBookmark(item, removeBtn, true));
+    actions.appendChild(removeBtn);
+
+    if (item.page_url) {
+      const pageLink = document.createElement("a");
+      pageLink.className = "btn btn-ghost btn-sm";
+      pageLink.href = item.page_url;
+      pageLink.target = "_blank";
+      pageLink.rel = "noreferrer";
+      pageLink.textContent = "Source Page";
+      actions.appendChild(pageLink);
+    }
+
+    if (thumbs) {
+      card.append(meta, title, thumbs, actions);
+    } else {
+      card.append(meta, title, actions);
+    }
+    els.bookmarksList.appendChild(card);
+  }
+}
+
+async function confirmPendingDelete() {
+  const filename = state.pendingDeleteFile;
+  if (!filename) {
+    els.confirmDialog.close("cancel");
+    return;
+  }
+  if (els.confirmDeleteBtn) {
+    els.confirmDeleteBtn.disabled = true;
+    els.confirmDeleteBtn.textContent = "Deleting…";
+  }
   try {
-    await apiJson(`/api/library/${encodeURIComponent(filename)}`, { method: "DELETE" });
-    loadDownloadsAndLibrary();
+    await apiJson("/api/library/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename }),
+    });
+    state.pendingDeleteFile = null;
+    state.librarySig = null;
+    state.bookmarksSig = null;
+    els.confirmDialog.close("delete");
+    await loadDownloadsAndLibrary();
     loadCatalog(state.mode);
   } catch (err) {
+    if (els.confirmDeleteBtn) {
+      els.confirmDeleteBtn.disabled = false;
+      els.confirmDeleteBtn.textContent = "Delete";
+    }
+    els.confirmDialog.close("error");
     alert(`Delete failed: ${err.message}`);
+  }
+}
+
+if (els.confirmCancelBtn) {
+  els.confirmCancelBtn.addEventListener("click", () => {
+    state.pendingDeleteFile = null;
+    els.confirmDialog.close("cancel");
+  });
+}
+
+if (els.confirmDeleteBtn) {
+  els.confirmDeleteBtn.addEventListener("click", confirmPendingDelete);
+}
+
+els.confirmDialog.addEventListener("close", () => {
+  state.pendingDeleteFile = null;
+  if (els.confirmDeleteBtn) {
+    els.confirmDeleteBtn.disabled = false;
+    els.confirmDeleteBtn.textContent = "Delete";
   }
 });
 
@@ -918,6 +1227,12 @@ els.scrapeForm.addEventListener("submit", async (e) => {
 
 for (const btn of document.querySelectorAll(".tab")) {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+}
+
+for (const btn of [els.librarySavedSubtab, els.libraryBookmarksSubtab]) {
+  if (btn) {
+    btn.addEventListener("click", () => switchLibrarySubtab(btn.dataset.libraryTab));
+  }
 }
 
 els.searchForm.addEventListener("submit", (e) => {

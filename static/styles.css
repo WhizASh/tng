@@ -774,7 +774,9 @@ html:not([data-motion="off"]) .card.is-entering {
 }
 
 .badge-dur,
-.badge-ok {
+.badge-ok,
+.badge-warn,
+.badge-err {
   display: inline-flex;
   align-items: center;
   height: 24px;
@@ -796,6 +798,18 @@ html:not([data-motion="off"]) .card.is-entering {
   background: color-mix(in oklab, var(--ok) 15%, transparent);
   color: var(--ok);
   border: 1px solid color-mix(in oklab, var(--ok) 30%, transparent);
+}
+
+.badge-warn {
+  background: color-mix(in oklab, var(--accent) 16%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in oklab, var(--accent) 32%, transparent);
+}
+
+.badge-err {
+  background: color-mix(in oklab, var(--danger) 15%, transparent);
+  color: var(--danger);
+  border: 1px solid color-mix(in oklab, var(--danger) 30%, transparent);
 }
 
 .card-title {
@@ -1258,10 +1272,76 @@ dialog:modal {
   min-width: 0;
 }
 
+/* ---------------------------------------------------------------- library sub-tabs & bookmark states */
+.sub-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  padding: var(--s-1);
+  width: fit-content;
+  max-width: 100%;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.sub-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-2);
+  height: 36px;
+  padding: 0 var(--s-3);
+  border: 0;
+  border-radius: calc(var(--r-md) - 3px);
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--m-out) var(--m-ease), background-color var(--m-out) var(--m-ease);
+}
+
+.sub-tab:hover {
+  color: var(--ink);
+}
+
+.sub-tab.is-active {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: color-mix(in oklab, var(--ink) 12%, transparent);
+  color: var(--ink);
+}
+
+.sub-tab.is-active .count-pill {
+  background: color-mix(in oklab, var(--bg) 18%, transparent);
+  color: var(--bg);
+}
+
+.btn.is-bookmarked {
+  border-color: color-mix(in oklab, var(--accent) 45%, transparent);
+  background: color-mix(in oklab, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
 /* ---------------------------------------------------------------- coarse touch targets */
 @media (pointer: coarse) {
   .btn,
   .tab,
+  .sub-tab,
   .filter-chip,
   .search-input-wrap input,
   .field input,
