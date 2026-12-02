@@ -1,0 +1,12 @@
+# Downloaded videos and partial downloads
+downloads/
+*.mp4
+*.part
+
+# Generated preview
+preview.html
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
