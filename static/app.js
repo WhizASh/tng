@@ -19,6 +19,9 @@ const state = {
 
 const els = {
   catalogBadge: document.getElementById("catalogBadge"),
+  tabsNav: document.querySelector(".tabs"),
+  tabIndicator: document.getElementById("tabIndicator"),
+  themeToggleBtn: document.getElementById("themeToggleBtn"),
   activeJobsBadge: document.getElementById("activeJobsBadge"),
   libraryCountBadge: document.getElementById("libraryCountBadge"),
   searchForm: document.getElementById("searchForm"),
@@ -52,7 +55,11 @@ const els = {
   openScrapeBtn: document.getElementById("openScrapeBtn"),
   scrapeDialog: document.getElementById("scrapeDialog"),
   scrapeForm: document.getElementById("scrapeForm"),
+  savedLinksSelect: document.getElementById("savedLinksSelect"),
+  deleteSavedLinkBtn: document.getElementById("deleteSavedLinkBtn"),
   scrapeUrlInput: document.getElementById("scrapeUrlInput"),
+  scrapeLabelInput: document.getElementById("scrapeLabelInput"),
+  saveScrapeLinkBtn: document.getElementById("saveScrapeLinkBtn"),
   scrapePagesInput: document.getElementById("scrapePagesInput"),
   scrapeStatusText: document.getElementById("scrapeStatusText"),
   startScrapeBtn: document.getElementById("startScrapeBtn"),
@@ -96,15 +103,88 @@ async function apiJson(url, options = {}) {
   return resp.json();
 }
 
+function applyTheme(theme) {
+  const next = theme === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = next === "light" ? "#dfdedb" : "#0a0d14";
+  if (els.themeToggleBtn) {
+    els.themeToggleBtn.setAttribute(
+      "aria-label",
+      next === "light" ? "Switch to dark mode" : "Switch to light mode"
+    );
+  }
+  try {
+    localStorage.setItem("tng_theme", next);
+  } catch {
+    // Ignore storage errors in private browsing
+  }
+}
+
+let prevTabMetrics = null;
+
+function moveTabIndicator(jump = false) {
+  const nav = els.tabsNav;
+  const ind = els.tabIndicator;
+  if (!nav || !ind) return;
+  const active = nav.querySelector(".tab.is-active");
+  if (!active) return;
+
+  const navRect = nav.getBoundingClientRect();
+  const actRect = active.getBoundingClientRect();
+  if (!actRect.width || !actRect.height) return;
+
+  const x = actRect.left - navRect.left;
+  const y = actRect.top - navRect.top;
+  const w = actRect.width;
+  const h = actRect.height;
+
+  nav.classList.add("m-has-ind");
+  ind.classList.add("is-ready");
+
+  if (jump || !prevTabMetrics) {
+    ind.classList.add("is-jump");
+    ind.style.setProperty("--w", `${w}px`);
+    ind.style.setProperty("--h", `${h}px`);
+    ind.style.setProperty("--x", `${x}px`);
+    ind.style.setProperty("--y", `${y}px`);
+    ind.style.setProperty("--sx", "1");
+    ind.style.setProperty("--sy", "1");
+    ind.offsetWidth;
+    ind.classList.remove("is-jump");
+  } else {
+    const sx = prevTabMetrics.w / w;
+    const sy = prevTabMetrics.h / h;
+    ind.classList.add("is-jump");
+    ind.style.setProperty("--w", `${w}px`);
+    ind.style.setProperty("--h", `${h}px`);
+    ind.style.setProperty("--x", `${prevTabMetrics.x}px`);
+    ind.style.setProperty("--y", `${prevTabMetrics.y}px`);
+    ind.style.setProperty("--sx", `${sx}`);
+    ind.style.setProperty("--sy", `${sy}`);
+    ind.offsetWidth;
+    ind.classList.remove("is-jump");
+    ind.style.setProperty("--x", `${x}px`);
+    ind.style.setProperty("--y", `${y}px`);
+    ind.style.setProperty("--sx", "1");
+    ind.style.setProperty("--sy", "1");
+  }
+
+  prevTabMetrics = { x, y, w, h };
+}
+
 function switchTab(tabName) {
   state.tab = tabName;
   for (const btn of document.querySelectorAll(".tab")) {
-    btn.classList.toggle("is-active", btn.dataset.tab === tabName);
+    const active = btn.dataset.tab === tabName;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
   }
   for (const name of ["discover", "downloads", "library"]) {
     document.getElementById(`panel-${name}`).hidden = name !== tabName;
   }
   els.searchForm.hidden = tabName !== "discover";
+  moveTabIndicator(false);
   if (tabName === "downloads" || tabName === "library") {
     loadDownloadsAndLibrary();
   }
@@ -137,6 +217,40 @@ async function loadCatalog(mode) {
   }
 }
 
+function createThumbsGrid(thumbList, titleText) {
+  if (!thumbList || !thumbList.length) return null;
+  const thumbs = document.createElement("div");
+  thumbs.className = "thumbs";
+  thumbList.forEach((src, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "thumb-btn";
+    btn.setAttribute("aria-label", `Enlarge preview ${idx + 1} of ${thumbList.length}`);
+    btn.addEventListener("click", () => openLightbox(titleText, thumbList, idx));
+
+    const img = document.createElement("img");
+    img.referrerPolicy = "no-referrer";
+    img.loading = "lazy";
+    img.alt = "Frame preview";
+    let retries = 0;
+    img.addEventListener("error", () => {
+      if (retries < 2) {
+        retries += 1;
+        const sep = src.includes("?") ? "&" : "?";
+        setTimeout(() => {
+          img.src = `${src}${sep}_r=${retries}`;
+        }, 400 * retries + Math.floor(Math.random() * 300));
+        return;
+      }
+      btn.style.display = "none";
+    });
+    img.src = src;
+    btn.appendChild(img);
+    thumbs.appendChild(btn);
+  });
+  return thumbs;
+}
+
 function renderCatalogCards(items) {
   els.discoverList.replaceChildren();
   if (!items.length) {
@@ -147,9 +261,13 @@ function renderCatalogCards(items) {
     return;
   }
 
-  for (const item of items) {
+  for (const [idx, item] of items.entries()) {
     const card = document.createElement("article");
     card.className = "card";
+    if (idx < 8) {
+      card.classList.add("is-entering");
+      card.style.animationDelay = `${idx * 24}ms`;
+    }
 
     const meta = document.createElement("div");
     meta.className = "card-meta";
@@ -170,39 +288,7 @@ function renderCatalogCards(items) {
     title.className = "card-title";
     title.textContent = item.name;
 
-    let thumbs = null;
-    const thumbList = item.thumbs || [];
-    if (thumbList.length > 0) {
-      thumbs = document.createElement("div");
-      thumbs.className = "thumbs";
-      thumbList.forEach((src, idx) => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "thumb-btn";
-        btn.setAttribute("aria-label", `Enlarge preview ${idx + 1} of ${thumbList.length}`);
-        btn.addEventListener("click", () => openLightbox(item.name, thumbList, idx));
-
-        const img = document.createElement("img");
-        img.referrerPolicy = "no-referrer";
-        img.loading = "lazy";
-        img.alt = "Frame preview";
-        let retries = 0;
-        img.addEventListener("error", () => {
-          if (retries < 2) {
-            retries += 1;
-            const sep = src.includes("?") ? "&" : "?";
-            setTimeout(() => {
-              img.src = `${src}${sep}_r=${retries}`;
-            }, 400 * retries + Math.floor(Math.random() * 300));
-            return;
-          }
-          btn.style.display = "none";
-        });
-        img.src = src;
-        btn.appendChild(img);
-        thumbs.appendChild(btn);
-      });
-    }
+    const thumbs = createThumbsGrid(item.thumbs || [], item.name);
 
     const actions = document.createElement("div");
     actions.className = "card-actions";
@@ -519,7 +605,8 @@ async function queueDownload(item, btn) {
 
 async function loadDownloadsAndLibrary() {
   try {
-    const data = await apiJson("/api/downloads");
+    const thumbCount = Number(els.imagesSelect?.value) > 0 ? Number(els.imagesSelect.value) : 5;
+    const data = await apiJson(`/api/downloads?thumbs=${thumbCount}`);
     const activeCount = data.jobs.filter(
       (j) => j.status === "queued" || j.status === "downloading"
     ).length;
@@ -556,27 +643,54 @@ function renderJobs(jobs) {
     const card = document.createElement("article");
     card.className = "card";
 
+    const hasTotal = Boolean(job.total_bytes && job.total_bytes > 0);
+    const pct = hasTotal
+      ? Math.min(100, Math.round((job.bytes_done / job.total_bytes) * 100))
+      : job.status === "done"
+        ? 100
+        : 0;
+    const isIndeterminate = job.status === "downloading" && !hasTotal;
+
+    const metaHead = document.createElement("div");
+    metaHead.className = "card-meta";
+    const statusBadge = document.createElement("span");
+    statusBadge.className = job.status === "done" ? "badge-ok" : "badge-dur";
+    statusBadge.textContent = job.status.toUpperCase();
+    metaHead.appendChild(statusBadge);
+
+    const pctBadge = document.createElement("span");
+    pctBadge.className = "badge-dur";
+    pctBadge.textContent = hasTotal || job.status === "done" ? `${pct}%` : "Downloading";
+    metaHead.appendChild(pctBadge);
+
     const title = document.createElement("h3");
     title.className = "card-title";
     title.textContent = job.name;
 
-    const pct =
-      job.total_bytes && job.total_bytes > 0
-        ? Math.min(100, Math.round((job.bytes_done / job.total_bytes) * 100))
-        : 0;
-
     const track = document.createElement("div");
     track.className = "progress-track";
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "100");
+    if (!isIndeterminate) {
+      track.setAttribute("aria-valuenow", String(pct));
+    }
+
     const fill = document.createElement("div");
     fill.className = "progress-fill";
-    fill.style.width = `${pct}%`;
+    if (isIndeterminate) {
+      fill.classList.add("is-indeterminate");
+    } else {
+      fill.style.width = `${pct}%`;
+    }
     track.appendChild(fill);
 
     const meta = document.createElement("p");
-    meta.className = "status-line";
-    meta.textContent = `${job.status.toUpperCase()} · ${formatBytes(job.bytes_done)} / ${formatBytes(job.total_bytes)} (${pct}%) · ${job.message}`;
+    meta.className = "status-line mono";
+    const totalLabel = hasTotal ? formatBytes(job.total_bytes) : "Unknown size";
+    meta.textContent = `${formatBytes(job.bytes_done)} / ${totalLabel} · ${job.message}`;
 
-    card.append(title, track, meta);
+    card.append(metaHead, title, track, meta);
     els.jobsList.appendChild(card);
   }
 }
@@ -591,17 +705,34 @@ function renderLibrary(files) {
     return;
   }
 
-  for (const file of files) {
+  for (const [idx, file] of files.entries()) {
     const card = document.createElement("article");
     card.className = "card";
+    if (idx < 8) {
+      card.classList.add("is-entering");
+      card.style.animationDelay = `${idx * 24}ms`;
+    }
+
+    const displayTitle = file.name || file.filename;
+    const meta = document.createElement("div");
+    meta.className = "card-meta";
+    if (file.duration) {
+      const dur = document.createElement("span");
+      dur.className = "badge-dur";
+      dur.textContent = file.duration;
+      meta.appendChild(dur);
+    }
+    const sizeBadge = document.createElement("span");
+    sizeBadge.className = "badge-dur";
+    sizeBadge.textContent = formatBytes(file.size_bytes);
+    meta.appendChild(sizeBadge);
 
     const title = document.createElement("h3");
     title.className = "card-title";
-    title.textContent = file.filename;
+    title.textContent = displayTitle;
 
-    const meta = document.createElement("p");
-    meta.className = "status-line";
-    meta.textContent = formatBytes(file.size_bytes);
+    const previewLimit = Number(els.imagesSelect?.value) > 0 ? Number(els.imagesSelect.value) : 5;
+    const thumbs = createThumbsGrid((file.images || []).slice(0, previewLimit), displayTitle);
 
     const actions = document.createElement("div");
     actions.className = "card-actions";
@@ -611,7 +742,7 @@ function renderLibrary(files) {
     playBtn.className = "btn btn-primary btn-sm";
     playBtn.textContent = "Play";
     playBtn.addEventListener("click", () =>
-      openPlayer({ name: file.filename, filename: file.filename, media_url: file.media_url })
+      openPlayer({ name: displayTitle, filename: file.filename, media_url: file.media_url })
     );
 
     const saveLink = document.createElement("a");
@@ -630,7 +761,11 @@ function renderLibrary(files) {
     });
 
     actions.append(playBtn, saveLink, delBtn);
-    card.append(title, meta, actions);
+    if (thumbs) {
+      card.append(meta, title, thumbs, actions);
+    } else {
+      card.append(meta, title, actions);
+    }
     els.libraryList.appendChild(card);
   }
 }
@@ -651,13 +786,48 @@ els.confirmDialog.addEventListener("close", async () => {
   }
 });
 
+let scrapePollTimer = null;
+
+function renderSavedLinks(links, selectUrl = "") {
+  els.savedLinksSelect.replaceChildren();
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = links.length ? "Select a saved link…" : "No saved links yet";
+  els.savedLinksSelect.appendChild(placeholder);
+
+  for (const item of links) {
+    const opt = document.createElement("option");
+    opt.value = item.url;
+    opt.dataset.label = item.label || "";
+    opt.textContent = item.label && item.label !== item.url ? `${item.label} — ${item.url}` : item.url;
+    if (selectUrl && item.url === selectUrl) {
+      opt.selected = true;
+    }
+    els.savedLinksSelect.appendChild(opt);
+  }
+  els.deleteSavedLinkBtn.disabled = !els.savedLinksSelect.value;
+}
+
+async function loadScrapeLinks(selectUrl = "") {
+  try {
+    const data = await apiJson("/api/scrape/links");
+    renderSavedLinks(data.links || [], selectUrl);
+  } catch {
+    // Ignore transient fetch errors
+  }
+}
+
 async function refreshScrapeStatus() {
+  if (scrapePollTimer) {
+    clearTimeout(scrapePollTimer);
+    scrapePollTimer = null;
+  }
   try {
     const s = await apiJson("/api/scrape");
     els.startScrapeBtn.disabled = Boolean(s.running);
     if (s.running) {
       els.scrapeStatusText.textContent = `Phase: ${s.phase} · ${s.scraped}/${s.total || "?"} scraped`;
-      setTimeout(refreshScrapeStatus, 2000);
+      scrapePollTimer = setTimeout(refreshScrapeStatus, 2000);
     } else if (s.error) {
       els.scrapeStatusText.textContent = `Error: ${s.error}`;
     } else if (s.phase === "done") {
@@ -671,7 +841,54 @@ async function refreshScrapeStatus() {
   }
 }
 
+els.savedLinksSelect.addEventListener("change", () => {
+  const chosenUrl = els.savedLinksSelect.value;
+  const selectedOpt = els.savedLinksSelect.selectedOptions[0];
+  els.deleteSavedLinkBtn.disabled = !chosenUrl;
+  if (!chosenUrl) return;
+  els.scrapeUrlInput.value = chosenUrl;
+  els.scrapeLabelInput.value = selectedOpt?.dataset.label || "";
+});
+
+els.saveScrapeLinkBtn.addEventListener("click", async () => {
+  const url = els.scrapeUrlInput.value.trim();
+  if (!url) {
+    els.scrapeStatusText.textContent = "Enter a listing URL first.";
+    els.scrapeUrlInput.focus();
+    return;
+  }
+  try {
+    const data = await apiJson("/api/scrape/links", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, label: els.scrapeLabelInput.value.trim() || null }),
+    });
+    renderSavedLinks(data.links || [], url);
+    els.scrapeStatusText.textContent = "Link saved.";
+  } catch (err) {
+    els.scrapeStatusText.textContent = `Could not save link: ${err.message}`;
+  }
+});
+
+els.deleteSavedLinkBtn.addEventListener("click", async () => {
+  const url = els.savedLinksSelect.value;
+  if (!url) return;
+  try {
+    const params = new URLSearchParams({ url });
+    const data = await apiJson(`/api/scrape/links?${params.toString()}`, { method: "DELETE" });
+    renderSavedLinks(data.links || []);
+    if (els.scrapeUrlInput.value.trim() === url) {
+      els.scrapeUrlInput.value = "";
+      els.scrapeLabelInput.value = "";
+    }
+    els.scrapeStatusText.textContent = "Saved link removed.";
+  } catch (err) {
+    els.scrapeStatusText.textContent = `Could not remove link: ${err.message}`;
+  }
+});
+
 els.openScrapeBtn.addEventListener("click", () => {
+  loadScrapeLinks(els.scrapeUrlInput.value.trim());
   refreshScrapeStatus();
   els.scrapeDialog.showModal();
 });
@@ -679,17 +896,24 @@ els.openScrapeBtn.addEventListener("click", () => {
 els.scrapeForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const url = els.scrapeUrlInput.value.trim();
+  const label = els.scrapeLabelInput.value.trim();
   const maxPagesRaw = els.scrapePagesInput.value.trim();
   const payload = {
     url: url || undefined,
+    label: label || null,
     max_pages: maxPagesRaw ? Number(maxPagesRaw) : null,
   };
-  await apiJson("/api/scrape", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  refreshScrapeStatus();
+  try {
+    await apiJson("/api/scrape", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    await loadScrapeLinks(url);
+    refreshScrapeStatus();
+  } catch (err) {
+    els.scrapeStatusText.textContent = `Scrape failed to start: ${err.message}`;
+  }
 });
 
 for (const btn of document.querySelectorAll(".tab")) {
@@ -708,5 +932,19 @@ els.imagesSelect.addEventListener("change", () => loadCatalog(state.mode));
 els.refreshDownloadsBtn.addEventListener("click", loadDownloadsAndLibrary);
 els.refreshLibraryBtn.addEventListener("click", loadDownloadsAndLibrary);
 
+if (els.themeToggleBtn) {
+  els.themeToggleBtn.addEventListener("click", () => {
+    const current = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+    applyTheme(current === "light" ? "dark" : "light");
+  });
+}
+
+window.addEventListener("resize", () => moveTabIndicator(true));
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(() => moveTabIndicator(true));
+}
+
+applyTheme(document.documentElement.dataset.theme || "dark");
+requestAnimationFrame(() => moveTabIndicator(true));
 loadCatalog("random");
 loadDownloadsAndLibrary();

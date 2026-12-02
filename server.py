@@ -11,6 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, HTMLResponse
@@ -41,6 +42,9 @@ from scrape_videos import (
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 VIDEOS_FILE = Path(os.environ.get("VIDEOS_FILE", str(BASE_DIR / "videos.json")))
+SCRAPE_LINKS_FILE = Path(
+    os.environ.get("SCRAPE_LINKS_FILE", str(VIDEOS_FILE.parent / "scrape_links.json"))
+)
 DOWNLOADS_DIR = Path(os.environ.get("DOWNLOADS_DIR", str(BASE_DIR / "downloads")))
 DOWNLOAD_WORKERS = max(1, int(os.environ.get("DOWNLOAD_WORKERS", "2")))
 DOWNLOAD_CONNECTIONS = max(1, int(os.environ.get("DOWNLOAD_CONNECTIONS", "4")))
@@ -82,6 +86,7 @@ class CatalogStore:
         self._mtime: float | None = None
         self._tasks: list[tuple[dict[str, Any], Path]] = []
         self._by_page_url: dict[str, tuple[dict[str, Any], Path]] = {}
+        self._by_filename: dict[str, dict[str, Any]] = {}
 
     def get_tasks(self) -> list[tuple[dict[str, Any], Path]]:
         with self._lock:
@@ -93,10 +98,16 @@ class CatalogStore:
             self._reload_if_needed()
             return self._by_page_url.get(page_url)
 
+    def get_by_filename(self, filename: str) -> dict[str, Any] | None:
+        with self._lock:
+            self._reload_if_needed()
+            return self._by_filename.get(filename)
+
     def _reload_if_needed(self) -> None:
         if not self._videos_path.exists():
             self._tasks = []
             self._by_page_url = {}
+            self._by_filename = {}
             self._mtime = None
             return
 
@@ -113,6 +124,7 @@ class CatalogStore:
             for entry, dest in tasks
             if entry.get("page_url")
         }
+        self._by_filename = {dest.name: entry for entry, dest in tasks}
         self._mtime = mtime
 
 
@@ -155,13 +167,14 @@ class DownloadManager:
             job["message"] = "Starting..."
             job["updated_at"] = time.time()
 
-        def on_progress(delta: int, total: int | None) -> None:
+        def on_progress(written: int, total: int | None) -> None:
             with self._lock:
                 current = self._jobs[page_url]
-                if delta > 0:
-                    current["bytes_done"] += delta
-                if total is not None:
+                current["bytes_done"] = max(0, written)
+                if total is not None and total > 0:
                     current["total_bytes"] = total
+                if current["bytes_done"] > 0:
+                    current["message"] = "Downloading..."
                 current["updated_at"] = time.time()
 
         try:
@@ -277,9 +290,92 @@ class ScrapeManager:
                 self._state["updated_at"] = time.time()
 
 
+class ScrapeLinkStore:
+    """Thread-safe JSON store for saved catalog scrape URLs."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def derive_label(url: str) -> str:
+        parsed = urlparse(url)
+        query_q = parse_qs(parsed.query).get("q", [])
+        if query_q and query_q[0].strip():
+            return query_q[0].strip()
+        path = parsed.path.strip("/")
+        if path:
+            return f"{parsed.netloc}/{path}"
+        return parsed.netloc or url
+
+    @staticmethod
+    def _validate_url(url: str) -> str:
+        cleaned = url.strip()
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise HTTPException(status_code=400, detail="Invalid http(s) URL")
+        return cleaned
+
+    def _read_unlocked(self) -> list[dict[str, str]]:
+        if not self._path.exists():
+            return [{"url": DEFAULT_URL, "label": self.derive_label(DEFAULT_URL)}]
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+        except Exception:
+            return [{"url": DEFAULT_URL, "label": self.derive_label(DEFAULT_URL)}]
+        links: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for item in raw if isinstance(raw, list) else []:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url", "")).strip()
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            label = str(item.get("label", "")).strip() or self.derive_label(url)
+            links.append({"url": url, "label": label})
+        return links
+
+    def _write_unlocked(self, links: list[dict[str, str]]) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self._path.with_suffix(".json.tmp")
+        tmp_path.write_text(
+            json.dumps(links, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        tmp_path.replace(self._path)
+
+    def list_links(self) -> list[dict[str, str]]:
+        with self._lock:
+            return self._read_unlocked()
+
+    def save_link(self, url: str, label: str | None = None) -> list[dict[str, str]]:
+        cleaned = self._validate_url(url)
+        clean_label = (label or "").strip()
+        with self._lock:
+            links = self._read_unlocked()
+            existing = next((item for item in links if item["url"] == cleaned), None)
+            resolved_label = (
+                clean_label
+                or (existing["label"] if existing else "")
+                or self.derive_label(cleaned)
+            )
+            updated = [item for item in links if item["url"] != cleaned]
+            updated.insert(0, {"url": cleaned, "label": resolved_label})
+            self._write_unlocked(updated)
+            return updated
+
+    def delete_link(self, url: str) -> list[dict[str, str]]:
+        cleaned = url.strip()
+        with self._lock:
+            links = [item for item in self._read_unlocked() if item["url"] != cleaned]
+            self._write_unlocked(links)
+            return links
+
+
 catalog = CatalogStore(VIDEOS_FILE, DOWNLOADS_DIR)
 downloads = DownloadManager(max_workers=DOWNLOAD_WORKERS, connections=DOWNLOAD_CONNECTIONS)
 scraper = ScrapeManager(VIDEOS_FILE)
+scrape_links = ScrapeLinkStore(SCRAPE_LINKS_FILE)
 
 app = FastAPI(title="TNG Video Server", dependencies=[Depends(require_auth)])
 if STATIC_DIR.exists():
@@ -293,6 +389,12 @@ class DownloadRequest(BaseModel):
 class ScrapeRequest(BaseModel):
     url: str = DEFAULT_URL
     max_pages: int | None = None
+    label: str | None = None
+
+
+class ScrapeLinkRequest(BaseModel):
+    url: str
+    label: str | None = None
 
 
 def _safe_media_path(filename: str) -> Path:
@@ -403,16 +505,24 @@ def start_download(payload: DownloadRequest) -> dict[str, Any]:
 
 
 @app.get("/api/downloads")
-def list_downloads() -> dict[str, Any]:
+def list_downloads(
+    thumbs: int = Query(default=5, ge=0, le=10),
+) -> dict[str, Any]:
     DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
     files: list[dict[str, Any]] = []
     for path in DOWNLOADS_DIR.iterdir():
         if not path.is_file() or path.name.endswith((".part", ".seg.json")):
             continue
         stat = path.stat()
+        entry = catalog.get_by_filename(path.name)
+        page_url = entry.get("page_url", "") if entry else ""
         files.append(
             {
                 "filename": path.name,
+                "name": entry.get("name") if entry else None,
+                "duration": entry.get("duration") if entry else None,
+                "page_url": page_url or None,
+                "images": random_thumb_urls(page_url, thumbs) if page_url and thumbs > 0 else [],
                 "size_bytes": stat.st_size,
                 "modified_at": stat.st_mtime,
                 "media_url": f"/media/{path.name}",
@@ -449,7 +559,24 @@ def get_scrape_status() -> dict[str, Any]:
 
 @app.post("/api/scrape")
 def trigger_scrape(payload: ScrapeRequest) -> dict[str, Any]:
-    return scraper.start(url=payload.url, max_pages=payload.max_pages)
+    target_url = (payload.url or DEFAULT_URL).strip()
+    scrape_links.save_link(target_url, label=payload.label)
+    return scraper.start(url=target_url, max_pages=payload.max_pages)
+
+
+@app.get("/api/scrape/links")
+def list_scrape_links() -> dict[str, Any]:
+    return {"links": scrape_links.list_links()}
+
+
+@app.post("/api/scrape/links")
+def save_scrape_link(payload: ScrapeLinkRequest) -> dict[str, Any]:
+    return {"links": scrape_links.save_link(payload.url, label=payload.label)}
+
+
+@app.delete("/api/scrape/links")
+def delete_scrape_link(url: str = Query(..., min_length=1)) -> dict[str, Any]:
+    return {"links": scrape_links.delete_link(url)}
 
 
 if __name__ == "__main__":

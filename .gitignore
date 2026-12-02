@@ -2,6 +2,9 @@
 downloads/
 *.mp4
 *.part
+*.part.state.json
+*.tmp
+scrape_links.json
 
 # Generated preview
 preview.html

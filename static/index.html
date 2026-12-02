@@ -1,90 +1,153 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-type="software" data-radius="soft" data-theme="dark" data-motion>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0a0d14">
   <meta name="referrer" content="no-referrer">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>TNG Media</title>
-  <link rel="stylesheet" href="/static/styles.css?v=5">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230a0d14'/%3E%3Crect x='4' y='5' width='16' height='4' rx='2' fill='%235ab9fc'/%3E%3Crect x='4' y='10.5' width='11' height='4' rx='2' fill='%235ab9fc' opacity='.85'/%3E%3Crect x='4' y='16' width='7' height='3.5' rx='1.75' fill='%235ab9fc' opacity='.7'/%3E%3C/svg%3E" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("tng_theme");
+        var theme = saved === "light" || saved === "dark" ? saved : "dark";
+        document.documentElement.dataset.theme = theme;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.content = theme === "light" ? "#dfdedb" : "#0a0d14";
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/styles.css?v=10">
 </head>
 <body>
+  <a class="skip-link" href="#mainContent">Skip to content</a>
+
   <header class="topbar">
-    <div class="topbar-inner">
-      <div class="brand-row">
-        <h1 class="brand">TNG Media</h1>
-        <span id="catalogBadge" class="pill">Loading…</span>
-        <button id="openScrapeBtn" type="button" class="btn btn-ghost btn-sm">Refresh Catalog</button>
+    <div class="wrap topbar-inner">
+      <div class="brand-cluster">
+        <a href="#mainContent" class="brand-lockup" aria-label="TNG Media home">
+          <span class="mark" data-mark="stack" aria-hidden="true"></span>
+          <span class="brand-name">TNG Media</span>
+        </a>
+        <span id="catalogBadge" class="pill mono">Loading…</span>
       </div>
 
       <nav class="tabs" aria-label="Primary sections">
-        <button type="button" class="tab is-active" data-tab="discover">Discover</button>
-        <button type="button" class="tab" data-tab="downloads">
-          Downloads <span id="activeJobsBadge" class="count-badge" hidden>0</span>
+        <span id="tabIndicator" class="m-tab-ind" aria-hidden="true"></span>
+        <button type="button" class="tab is-active" data-tab="discover" aria-selected="true">Discover</button>
+        <button type="button" class="tab" data-tab="downloads" aria-selected="false">
+          <span>Downloads</span>
+          <span id="activeJobsBadge" class="count-badge mono" hidden>0</span>
         </button>
-        <button type="button" class="tab" data-tab="library">
-          Library <span id="libraryCountBadge" class="count-badge">0</span>
+        <button type="button" class="tab" data-tab="library" aria-selected="false">
+          <span>Library</span>
+          <span id="libraryCountBadge" class="count-badge mono">0</span>
         </button>
       </nav>
 
-      <form id="searchForm" class="search-bar">
-        <input
-          id="searchInput"
-          type="search"
-          placeholder="Search titles…"
-          autocomplete="off"
-          aria-label="Search video titles"
-        >
-        <select id="minMinutesSelect" aria-label="Minimum duration">
-          <option value="0">Any length</option>
-          <option value="10">10m+</option>
-          <option value="20" selected>20m+</option>
-          <option value="30">30m+</option>
-          <option value="45">45m+</option>
-        </select>
-        <select id="topSelect" aria-label="Number of results">
-          <option value="5">5 results</option>
-          <option value="10">10 results</option>
-          <option value="15" selected>15 results</option>
-          <option value="25">25 results</option>
-          <option value="50">50 results</option>
-        </select>
-        <select id="imagesSelect" aria-label="Preview images per result">
-          <option value="0">0 images</option>
-          <option value="3">3 images</option>
-          <option value="5" selected>5 images</option>
-          <option value="8">8 images</option>
-          <option value="10">10 images</option>
-        </select>
-        <button type="submit" class="btn btn-primary">Search</button>
-        <button id="randomBtn" type="button" class="btn btn-secondary">Random</button>
-      </form>
+      <div class="topbar-actions">
+        <button id="themeToggleBtn" type="button" class="btn btn-ghost btn-sm icon-btn" aria-label="Switch to light mode" title="Toggle theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+        <button id="openScrapeBtn" type="button" class="btn btn-secondary btn-sm">Refresh Catalog</button>
+      </div>
     </div>
   </header>
 
-  <main class="container">
-    <section id="panel-discover" class="panel">
-      <p id="discoverStatus" class="status-line"></p>
-      <div id="discoverList" class="card-list"></div>
+  <main id="mainContent" class="wrap main-content">
+    <section id="panel-discover" class="view-panel">
+      <form id="searchForm" class="search-panel" role="search">
+        <div class="search-input-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="m20 20-3.5-3.5"></path>
+          </svg>
+          <input
+            id="searchInput"
+            type="search"
+            placeholder="Search titles…"
+            autocomplete="off"
+            aria-label="Search video titles"
+          >
+        </div>
+
+        <div class="search-filters">
+          <label class="filter-chip">
+            <span class="filter-label">Min</span>
+            <select id="minMinutesSelect" aria-label="Minimum duration">
+              <option value="0">Any</option>
+              <option value="10">10m+</option>
+              <option value="20" selected>20m+</option>
+              <option value="30">30m+</option>
+              <option value="45">45m+</option>
+            </select>
+          </label>
+          <label class="filter-chip">
+            <span class="filter-label">Show</span>
+            <select id="topSelect" aria-label="Number of results">
+              <option value="5">5</option>
+              <option value="10">10</option>
+              <option value="15" selected>15</option>
+              <option value="25">25</option>
+              <option value="50">50</option>
+            </select>
+          </label>
+          <label class="filter-chip">
+            <span class="filter-label">Previews</span>
+            <select id="imagesSelect" aria-label="Preview images per result">
+              <option value="0">0</option>
+              <option value="3">3</option>
+              <option value="5" selected>5</option>
+              <option value="8">8</option>
+              <option value="10">10</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="search-actions">
+          <button type="submit" class="btn btn-primary">Search</button>
+          <button id="randomBtn" type="button" class="btn btn-secondary">Random</button>
+        </div>
+      </form>
+
+      <div id="discoverStatus" class="status-banner" role="status" aria-live="polite"></div>
+      <div id="discoverList" class="cards-grid"></div>
     </section>
 
-    <section id="panel-downloads" class="panel" hidden>
+    <section id="panel-downloads" class="view-panel" hidden>
       <div class="section-head">
-        <h2>Active &amp; Recent Downloads</h2>
-        <button id="refreshDownloadsBtn" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+        <div class="section-head-copy">
+          <h2>Download Queue</h2>
+          <p class="section-subtitle">Live server transfer jobs and encoding progress</p>
+        </div>
+        <button id="refreshDownloadsBtn" type="button" class="btn btn-secondary btn-sm">Refresh</button>
       </div>
-      <div id="jobsList" class="stack-list"></div>
+      <div id="jobsList" class="cards-grid"></div>
     </section>
 
-    <section id="panel-library" class="panel" hidden>
+    <section id="panel-library" class="view-panel" hidden>
       <div class="section-head">
-        <h2>Saved on VPS</h2>
-        <button id="refreshLibraryBtn" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+        <div class="section-head-copy">
+          <h2>Saved on VPS</h2>
+          <p class="section-subtitle">Local MP4 library ready for playback or device export</p>
+        </div>
+        <button id="refreshLibraryBtn" type="button" class="btn btn-secondary btn-sm">Refresh</button>
       </div>
-      <div id="libraryList" class="stack-list"></div>
+      <div id="libraryList" class="cards-grid"></div>
     </section>
   </main>
 
@@ -112,7 +175,7 @@
   <dialog id="imageDialog" class="lightbox-dialog" closedby="any" aria-labelledby="imageDialogTitle">
     <div class="dialog-head">
       <h1 id="imageDialogTitle" class="dialog-title">Preview</h1>
-      <span id="imageDialogCounter" class="pill">1 / 1</span>
+      <span id="imageDialogCounter" class="pill mono">1 / 1</span>
       <form method="dialog">
         <button type="submit" class="btn btn-ghost btn-sm" autofocus>Close</button>
       </form>
@@ -142,21 +205,35 @@
       </form>
     </div>
     <form id="scrapeForm" class="scrape-form">
+      <div class="field">
+        <span>Saved Links</span>
+        <div class="inline-row">
+          <select id="savedLinksSelect" aria-label="Saved catalog links"></select>
+          <button id="deleteSavedLinkBtn" type="button" class="btn btn-ghost btn-sm">Remove</button>
+        </div>
+      </div>
       <label class="field">
         <span>Listing URL</span>
         <input id="scrapeUrlInput" type="url" placeholder="https://fullvideosporn.com/en/videos.php?p=1&q=Tonights+Girlfriend">
       </label>
+      <div class="field">
+        <span>Label (optional)</span>
+        <div class="inline-row">
+          <input id="scrapeLabelInput" type="text" placeholder="e.g. Tonights Girlfriend">
+          <button id="saveScrapeLinkBtn" type="button" class="btn btn-secondary btn-sm">Save Link</button>
+        </div>
+      </div>
       <label class="field">
         <span>Max pages (optional)</span>
         <input id="scrapePagesInput" type="number" min="1" placeholder="All pages">
       </label>
-      <p id="scrapeStatusText" class="dialog-meta">Idle</p>
+      <p id="scrapeStatusText" class="dialog-meta mono">Idle</p>
       <div class="dialog-actions">
         <button id="startScrapeBtn" type="submit" class="btn btn-primary" autofocus>Start Scrape</button>
       </div>
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=5" defer></script>
+  <script src="/static/app.js?v=10" defer></script>
 </body>
 </html>
