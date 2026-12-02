@@ -12,6 +12,9 @@ const state = {
     touchStartX: null,
     touchStartY: null,
   },
+  player: {
+    orientation: "auto",
+  },
 };
 
 const els = {
@@ -31,9 +34,11 @@ const els = {
   refreshDownloadsBtn: document.getElementById("refreshDownloadsBtn"),
   refreshLibraryBtn: document.getElementById("refreshLibraryBtn"),
   playerDialog: document.getElementById("playerDialog"),
+  playerWrap: document.getElementById("playerWrap"),
   playerTitle: document.getElementById("playerTitle"),
   videoPlayer: document.getElementById("videoPlayer"),
   playerMeta: document.getElementById("playerMeta"),
+  playerFullscreenBtn: document.getElementById("playerFullscreenBtn"),
   imageDialog: document.getElementById("imageDialog"),
   imageDialogTitle: document.getElementById("imageDialogTitle"),
   imageDialogCounter: document.getElementById("imageDialogCounter"),
@@ -266,7 +271,137 @@ async function openPlayer(item, triggerBtn) {
   }
 }
 
+function updateOrientationButtons(mode) {
+  state.player.orientation = mode;
+  for (const btn of document.querySelectorAll(".orient-btn")) {
+    const active = btn.dataset.orient === mode;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+}
+
+function isPlayerFullscreen() {
+  return (
+    document.fullscreenElement === els.playerWrap ||
+    document.webkitFullscreenElement === els.playerWrap
+  );
+}
+
+function updateFullscreenButton() {
+  const fs = isPlayerFullscreen();
+  els.playerFullscreenBtn.textContent = fs ? "Exit Fullscreen" : "Fullscreen";
+  els.playerFullscreenBtn.setAttribute("aria-pressed", fs ? "true" : "false");
+}
+
+async function enterPlayerFullscreen() {
+  if (isPlayerFullscreen()) return true;
+  if (els.playerWrap.requestFullscreen) {
+    await els.playerWrap.requestFullscreen();
+    return true;
+  }
+  if (els.playerWrap.webkitRequestFullscreen) {
+    els.playerWrap.webkitRequestFullscreen();
+    return true;
+  }
+  return false;
+}
+
+async function exitPlayerFullscreen() {
+  if (!isPlayerFullscreen()) return;
+  if (document.exitFullscreen) {
+    await document.exitFullscreen();
+  } else if (document.webkitExitFullscreen) {
+    document.webkitExitFullscreen();
+  }
+}
+
+function unlockOrientation() {
+  delete els.playerWrap.dataset.visualOrient;
+  try {
+    if (screen.orientation && typeof screen.orientation.unlock === "function") {
+      screen.orientation.unlock();
+    }
+  } catch {
+    // Ignore unsupported unlock
+  }
+  updateOrientationButtons("auto");
+}
+
+async function setOrientationLock(mode) {
+  if (mode === "auto" || (mode === state.player.orientation && mode !== "auto")) {
+    unlockOrientation();
+    return;
+  }
+
+  delete els.playerWrap.dataset.visualOrient;
+  const isCoarse = window.matchMedia("(pointer: coarse)").matches;
+
+  try {
+    await enterPlayerFullscreen();
+  } catch {
+    // Proceed to fallback or orientation attempt
+  }
+
+  try {
+    if (screen.orientation && typeof screen.orientation.lock === "function") {
+      await screen.orientation.lock(mode);
+      updateOrientationButtons(mode);
+      els.playerMeta.textContent = `Orientation locked: ${mode}`;
+      return;
+    }
+  } catch {
+    // Fall through to mobile visual fallback
+  }
+
+  if (isCoarse && mode === "landscape" && window.innerWidth < window.innerHeight) {
+    els.playerWrap.dataset.visualOrient = "landscape";
+    updateOrientationButtons("landscape");
+    els.playerMeta.textContent = "Landscape view enabled";
+    return;
+  }
+
+  if (isCoarse && mode === "portrait") {
+    updateOrientationButtons("portrait");
+    els.playerMeta.textContent = "Portrait view enabled";
+    return;
+  }
+
+  updateOrientationButtons("auto");
+  els.playerMeta.textContent = "Orientation lock requires a supported mobile browser";
+}
+
+els.playerFullscreenBtn.addEventListener("click", async () => {
+  try {
+    if (isPlayerFullscreen()) {
+      await exitPlayerFullscreen();
+      unlockOrientation();
+    } else {
+      await enterPlayerFullscreen();
+    }
+  } catch {
+    if (els.videoPlayer.webkitEnterFullscreen) {
+      els.videoPlayer.webkitEnterFullscreen();
+    }
+  }
+  updateFullscreenButton();
+});
+
+for (const btn of document.querySelectorAll(".orient-btn")) {
+  btn.addEventListener("click", () => {
+    setOrientationLock(btn.dataset.orient);
+  });
+}
+
+document.addEventListener("fullscreenchange", () => {
+  updateFullscreenButton();
+  if (!isPlayerFullscreen() && state.player.orientation !== "auto") {
+    unlockOrientation();
+  }
+});
+
 els.playerDialog.addEventListener("close", () => {
+  exitPlayerFullscreen().catch(() => {});
+  unlockOrientation();
   els.videoPlayer.pause();
   els.videoPlayer.removeAttribute("src");
   els.videoPlayer.load();

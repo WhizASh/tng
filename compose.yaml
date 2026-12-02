@@ -1,0 +1,9 @@
+services:
+  tng-server:
+    build: .
+    container_name: tng-server
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/data

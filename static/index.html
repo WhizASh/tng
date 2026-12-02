@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>TNG Media</title>
-  <link rel="stylesheet" href="/static/styles.css?v=4">
+  <link rel="stylesheet" href="/static/styles.css?v=5">
 </head>
 <body>
   <header class="topbar">
@@ -88,14 +88,22 @@
     </section>
   </main>
 
-  <dialog id="playerDialog" closedby="any" aria-labelledby="playerTitle">
+  <dialog id="playerDialog" class="player-dialog" closedby="any" aria-labelledby="playerTitle">
     <div class="dialog-head">
       <h1 id="playerTitle" class="dialog-title">Video Player</h1>
       <form method="dialog">
         <button type="submit" class="btn btn-ghost btn-sm" autofocus>Close</button>
       </form>
     </div>
-    <div class="player-wrap">
+    <div id="playerWrap" class="player-wrap">
+      <div class="player-toolbar">
+        <div class="orient-group" role="group" aria-label="Screen orientation lock">
+          <button type="button" class="btn btn-ghost btn-sm orient-btn is-active" data-orient="auto" aria-pressed="true">Auto</button>
+          <button type="button" class="btn btn-ghost btn-sm orient-btn" data-orient="portrait" aria-pressed="false">Portrait</button>
+          <button type="button" class="btn btn-ghost btn-sm orient-btn" data-orient="landscape" aria-pressed="false">Landscape</button>
+        </div>
+        <button id="playerFullscreenBtn" type="button" class="btn btn-secondary btn-sm" aria-pressed="false">Fullscreen</button>
+      </div>
       <video id="videoPlayer" controls playsinline preload="metadata"></video>
     </div>
     <p id="playerMeta" class="dialog-meta"></p>
@@ -149,6 +157,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=4" defer></script>
+  <script src="/static/app.js?v=5" defer></script>
 </body>
 </html>
